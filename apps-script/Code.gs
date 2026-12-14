@@ -5,8 +5,8 @@
  * 요청: POST, Content-Type: text/plain, 본문 = JSON 문자열 {"action": "...", ...}
  * 응답: {"ok": true, "data": ..., "warnings": [...]} 또는 {"ok": false, "error": "...", "code": "AUTH"?}
  *
- * 로그인: '사용자' 시트의 아이디/비밀번호(해시)로 확인 → 토큰 발급 → login/logout 외 모든 요청에 token 필요.
- * 처음 한 번: setupLogin 실행 → 사용자 시트에 아이디·이름·새비밀번호 입력 → applyPasswords 실행.
+ * 로그인: 공용 비밀번호(PASSCODE) 하나로 입장 → 토큰 발급 → login/logout 외 모든 요청에 token 필요.
+ * (사용자 시트·applyPasswords 는 예전 방식으로 남아 있지만 지금은 쓰지 않는다)
  */
 
 // ───────────────────────── 상수 ─────────────────────────
@@ -19,6 +19,7 @@ var H_EXP = ['ID', '일자', '부서', '항목', '금액', '내용', '작성자'
 var H_HIST = ['일시', '작업', '대상ID', '이전값', '새값', '작업자'];
 var SHEET_USERS = '사용자';
 var H_USERS = ['아이디', '이름', '새비밀번호', '사용', '비밀번호해시', '솔트'];
+var PASSCODE = '1111';           // 공용 입장 비밀번호 (사용자 요청 2026-12-14). GitHub 에 공개된 값이라 보안용이 아님
 var SESSION_SEC = 6 * 60 * 60;   // 로그인 유지 6시간 (마지막 사용 기준)
 var MAX_FAILS = 0;               // 0 = 잠금 끔 (사용자 요청 2026-12-14). 5 로 바꾸면 5번 틀릴 때 잠금
 var LOCK_SEC = 10 * 60;          // 10분 동안 로그인 막기
@@ -223,23 +224,12 @@ function readUsers_() {
 }
 
 function apiLogin_(p) {
-  var id = str_(p.id), pw = p.password == null ? '' : String(p.password);
-  if (!id || !pw) throw userError_('아이디와 비밀번호를 입력하세요.');
-  var cache = CacheService.getScriptCache();
-  var failKey = 'fail:' + id;
-  var fails = parseInt(cache.get(failKey), 10) || 0;
-  if (MAX_FAILS > 0 && fails >= MAX_FAILS) throw userError_('비밀번호를 ' + MAX_FAILS + '번 틀려 10분 동안 로그인할 수 없습니다.');
-
-  var u = readUsers_().filter(function (x) { return x.아이디 === id; })[0];
-  var ok = u && u.사용 && u.해시 && u.솔트 && hashPassword_(pw, u.솔트) === u.해시;
-  if (!ok) {
-    if (MAX_FAILS > 0) cache.put(failKey, String(fails + 1), LOCK_SEC);
-    throw userError_('아이디 또는 비밀번호가 맞지 않습니다.');
-  }
-  cache.remove(failKey);
+  var pw = p.password == null ? '' : String(p.password).trim();
+  if (!pw) throw userError_('비밀번호를 입력하세요.');
+  if (pw !== PASSCODE) throw userError_('비밀번호가 맞지 않습니다.');
   var token = Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, '');
-  cache.put('tok:' + token, u.아이디, SESSION_SEC);
-  return { token: token, id: u.아이디, name: u.이름 };
+  CacheService.getScriptCache().put('tok:' + token, 'shared', SESSION_SEC);
+  return { token: token, id: 'shared', name: '' };
 }
 
 function apiLogout_(p) {
@@ -253,10 +243,8 @@ function requireUser_(token) {
   var cache = CacheService.getScriptCache();
   var id = token ? cache.get('tok:' + token) : null;
   if (!id) throw authError_('로그인이 필요합니다.');
-  var u = readUsers_().filter(function (x) { return x.아이디 === id; })[0];
-  if (!u || !u.사용) { cache.remove('tok:' + token); throw authError_('사용이 중지된 계정입니다.'); }
   cache.put('tok:' + token, id, SESSION_SEC); // 사용할 때마다 6시간 연장
-  return u;
+  return { 아이디: 'shared', 이름: '공용' };
 }
 
 function authError_(msg) {
@@ -373,7 +361,7 @@ function apiHistory_(p) {
 
 function apiCreate_(p, user) {
   var budgets = readBudgets_();
-  var input = validateExpense_(Object.assign({}, p, { 작성자: user.이름 }), budgets); // 작성자는 로그인한 사람
+  var input = validateExpense_(Object.assign({}, p, { 작성자: str_(p.작성자) || user.이름 }), budgets); // 작성자는 화면에서 적은 이름
   var sh = sheet_(SHEET_EXP);
   var rows = readExpenses_();
   var maxNo = 0;
@@ -528,7 +516,7 @@ function appendHistory_(op, id, before, after, user) {
   var sh = sheet_(SHEET_HIST);
   var range = sh.getRange(sh.getLastRow() + 1, 1, 1, H_HIST.length);
   range.setNumberFormat('@');
-  var who = user ? safeText_(user.이름 + ' (' + user.아이디 + ')') : '';
+  var who = user ? safeText_(user.이름) : '';
   range.setValues([[nowStr_(), op, id, before ? JSON.stringify(stripRow_(before)) : '', JSON.stringify(stripRow_(after)), who]]);
 }
 

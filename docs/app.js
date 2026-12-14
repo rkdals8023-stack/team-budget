@@ -53,16 +53,16 @@
     $('loginView').hidden = false;
     $('lPw').value = '';
     if (message && message !== '로그인이 필요합니다.') showMsg($('loginMsg'), 'error', message); else hideMsg($('loginMsg'));
-    $('lId').focus();
+    $('lPw').focus();
   }
 
   function onLogin(ev) {
     ev.preventDefault();
-    var id = $('lId').value.trim(), pw = $('lPw').value;
-    if (!id || !pw) { showMsg($('loginMsg'), 'error', '아이디와 비밀번호를 입력하세요.'); return; }
+    var pw = $('lPw').value;
+    if (!pw) { showMsg($('loginMsg'), 'error', '비밀번호를 입력하세요.'); return; }
     $('btnLogin').disabled = true;
     hideMsg($('loginMsg'));
-    api('login', { id: id, password: pw }).then(function (j) {
+    api('login', { password: pw }).then(function (j) {
       setSession(j.data.token, j.data.name);
       $('lPw').value = '';
       startApp();
@@ -245,8 +245,8 @@
     return {
       일자: $('iDate').value, 부서: $('iDept').value, 항목: $('iItem').value,
       금액: $('iAmount').value === '' ? '' : Number($('iAmount').value),
-      내용: $('iDesc').value.trim()
-    };  // 작성자는 서버가 로그인 계정으로 채운다
+      내용: $('iDesc').value.trim(), 작성자: $('iAuthor').value.trim()
+    };
   }
   // 화면 쪽 사전 검증 (편의용 — 최종 검증은 서버가 한다)
   function checkForm(v) {
@@ -266,7 +266,7 @@
     $('iDate').value = today();
     $('iAmount').value = '';
     $('iDesc').value = '';
-    $('iAuthor').value = state.userName;
+    $('iAuthor').value = localStorage.getItem('budget.author') || '';
     updateBudgetHint();
     renderList();
   }
@@ -301,6 +301,7 @@
     var call = editing ? api('update', Object.assign({ id: editing }, v)) : api('create', v);
     setBusy(true);
     call.then(function (j) {
+      if (v.작성자) localStorage.setItem('budget.author', v.작성자);
       var text = (editing ? '수정했습니다: ' : '등록했습니다: ') + j.data.ID;
       if (j.warnings && j.warnings.length) showMsg($('formMsg'), 'warn', text + '\n⚠ 예산 초과 경고\n' + j.warnings.join('\n'));
       else showMsg($('formMsg'), 'info', text);
