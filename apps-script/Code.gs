@@ -23,6 +23,7 @@ var SESSION_SEC = 6 * 60 * 60;   // 로그인 유지 6시간 (마지막 사용 �
 var MAX_FAILS = 5;               // 비밀번호 5번 틀리면
 var LOCK_SEC = 10 * 60;          // 10분 동안 로그인 막기
 var HASH_ROUNDS = 500;
+var MIN_PW_LEN = 1;              // 사용자 요청으로 짧은 비밀번호 허용 (2026-12-14). 공개 사이트라 쉬운 비밀번호는 쉽게 뚫림
 var STATUS_OK = '정상';
 var STATUS_DEL = '삭제';
 var MAX_AMOUNT = 1000000000000; // 1조원 — 오입력 방지용 상한
@@ -144,7 +145,7 @@ function setupLogin() {
     sh.setFrozenRows(1);
     sh.getRange('A:F').setNumberFormat('@');
     sh.getRange('E:F').setFontColor('#999999');
-    sh.getRange('C1').setNote('여기에 비밀번호를 적고 applyPasswords 를 실행하면, 알아볼 수 없게 바꿔 저장하고 이 칸은 지워집니다. (8자 이상)');
+    sh.getRange('C1').setNote('여기에 비밀번호를 적고 applyPasswords 를 실행하면, 알아볼 수 없게 바꿔 저장하고 이 칸은 지워집니다. (1자 이상)');
     sh.getRange('D1').setNote('Y = 로그인 가능, N = 막기');
   }
   var hist = ss.getSheetByName(SHEET_HIST);
@@ -191,7 +192,7 @@ function applyPasswords() {
     seen[id] = true;
     var pw = String(v[2]);
     if (!pw) return;
-    if (pw.length < 8) { errors.push((i + 2) + '행: 비밀번호는 8자 이상이어야 합니다 (' + id + ')'); return; }
+    if (pw.length < MIN_PW_LEN) { errors.push((i + 2) + '행: 비밀번호는 ' + MIN_PW_LEN + '자 이상이어야 합니다 (' + id + ')'); return; }
     var salt = Utilities.getUuid();
     v[4] = hashPassword_(pw, salt);
     v[5] = salt;
