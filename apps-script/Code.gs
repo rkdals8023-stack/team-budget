@@ -30,14 +30,16 @@ var MAX_TEXT = 200;
 
 // ───────────────────────── 시트 초기화 ─────────────────────────
 
-/** 시트 3개를 만들고 가상 데이터를 넣는다. 이미 지출 데이터가 있으면 멈춘다. */
+/** 처음 준비 한 번에: 장부 시트 3개(이미 있으면 그대로 둠) + 로그인용 사용자 시트·계정 */
 function setupSheets() {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var exp = ss.getSheetByName(SHEET_EXP);
   if (exp && exp.getLastRow() > 1) {
-    throw new Error('이미 지출 데이터가 있어 멈췄습니다. 모두 지우고 다시 만들려면 resetAndSetupSheets 를 실행하세요.');
+    Logger.log('장부 데이터가 이미 있어 그대로 둡니다. (모두 지우고 다시 만들려면 resetAndSetupSheets)');
+  } else {
+    buildSheets_(ss);
   }
-  buildSheets_(ss);
+  setupLogin();
 }
 
 /** 세 시트를 지우고 가상 데이터로 다시 만든다. (기존 데이터는 사라진다) */
