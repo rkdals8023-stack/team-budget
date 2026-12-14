@@ -1,0 +1,6 @@
+.env
+*.local
+.DS_Store
+Thumbs.db
+node_modules/
+.vscode/
