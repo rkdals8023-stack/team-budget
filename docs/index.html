@@ -10,6 +10,7 @@
     --accent: #2457c5; --warn: #b7791f; --warn-bg: #fff8e6; --over: #c62828; --over-bg: #fdecec; --ok: #2e7d32;
   }
   * { box-sizing: border-box; }
+  [hidden] { display: none !important; } /* main{display:grid} 등이 hidden 을 덮어쓰지 않게 */
   body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", "Malgun Gothic", sans-serif; background: var(--bg); color: var(--text); font-size: 14px; }
   header { background: var(--card); border-bottom: 1px solid var(--line); padding: 14px 24px; display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
   header h1 { font-size: 18px; margin: 0; }
@@ -170,7 +171,7 @@
   다만 간이 로그인이므로 중요한 실제 데이터는 넣지 마세요.
 </footer>
 
-<script src="config.js?v=2"></script>
-<script src="app.js?v=2"></script>
+<script src="config.js?v=3"></script>
+<script src="app.js?v=3"></script>
 </body>
 </html>
