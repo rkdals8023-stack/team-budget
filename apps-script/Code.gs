@@ -20,7 +20,7 @@ var H_HIST = ['일시', '작업', '대상ID', '이전값', '새값', '작업자'
 var SHEET_USERS = '사용자';
 var H_USERS = ['아이디', '이름', '새비밀번호', '사용', '비밀번호해시', '솔트'];
 var SESSION_SEC = 6 * 60 * 60;   // 로그인 유지 6시간 (마지막 사용 기준)
-var MAX_FAILS = 5;               // 비밀번호 5번 틀리면
+var MAX_FAILS = 0;               // 0 = 잠금 끔 (사용자 요청 2026-12-14). 5 로 바꾸면 5번 틀릴 때 잠금
 var LOCK_SEC = 10 * 60;          // 10분 동안 로그인 막기
 var HASH_ROUNDS = 500;
 var MIN_PW_LEN = 1;              // 사용자 요청으로 짧은 비밀번호 허용 (2026-12-14). 공개 사이트라 쉬운 비밀번호는 쉽게 뚫림
@@ -228,12 +228,12 @@ function apiLogin_(p) {
   var cache = CacheService.getScriptCache();
   var failKey = 'fail:' + id;
   var fails = parseInt(cache.get(failKey), 10) || 0;
-  if (fails >= MAX_FAILS) throw userError_('비밀번호를 ' + MAX_FAILS + '번 틀려 10분 동안 로그인할 수 없습니다.');
+  if (MAX_FAILS > 0 && fails >= MAX_FAILS) throw userError_('비밀번호를 ' + MAX_FAILS + '번 틀려 10분 동안 로그인할 수 없습니다.');
 
   var u = readUsers_().filter(function (x) { return x.아이디 === id; })[0];
   var ok = u && u.사용 && u.해시 && u.솔트 && hashPassword_(pw, u.솔트) === u.해시;
   if (!ok) {
-    cache.put(failKey, String(fails + 1), LOCK_SEC);
+    if (MAX_FAILS > 0) cache.put(failKey, String(fails + 1), LOCK_SEC);
     throw userError_('아이디 또는 비밀번호가 맞지 않습니다.');
   }
   cache.remove(failKey);
