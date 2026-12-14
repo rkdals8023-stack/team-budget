@@ -147,7 +147,32 @@ function setupLogin() {
   }
   var hist = ss.getSheetByName(SHEET_HIST);
   if (hist && hist.getRange(1, 6).getValue() !== '작업자') hist.getRange(1, 6).setValue('작업자').setFontWeight('bold');
-  Logger.log('사용자 시트 준비 완료. 아이디·이름·새비밀번호·사용(Y) 을 채우고 applyPasswords 를 실행하세요.');
+
+  // 계정이 하나도 없으면 user01~user10 을 무작위 비밀번호로 만들고, 비밀번호는 실행 로그에만 한 번 보여준다.
+  var users = ss.getSheetByName(SHEET_USERS);
+  if (users.getLastRow() < 2) {
+    var rows = [], lines = [];
+    for (var i = 1; i <= 10; i++) {
+      var id = 'user' + ('0' + i).slice(-2);
+      var pw = randomPassword_(10);
+      var salt = Utilities.getUuid();
+      rows.push([id, '사용자' + ('0' + i).slice(-2), '', 'Y', hashPassword_(pw, salt), salt]);
+      lines.push(id + '  /  ' + pw);
+    }
+    users.getRange(2, 1, rows.length, H_USERS.length).setValues(rows);
+    Logger.log('계정 10개를 만들었습니다. 아래 비밀번호는 지금 한 번만 보이니 따로 적어 두세요.\n' + lines.join('\n') +
+      '\n\n이름은 사용자 탭 B열에서 바꾸면 됩니다. 비밀번호를 바꾸려면 C열(새비밀번호)에 적고 applyPasswords 실행.');
+  } else {
+    Logger.log('사용자 시트 준비 완료 (기존 계정 유지). 새 계정은 아이디·이름·새비밀번호·사용(Y) 을 채우고 applyPasswords 실행.');
+  }
+}
+
+function randomPassword_(len) {
+  var chars = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // 헷갈리는 글자(0,O,1,l,I) 제외
+  var bytes = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, Utilities.getUuid() + Utilities.getUuid());
+  var out = '';
+  for (var i = 0; i < len; i++) out += chars.charAt((bytes[i] & 0xff) % chars.length);
+  return out;
 }
 
 /** '새비밀번호' 칸에 적힌 비밀번호를 해시로 바꿔 저장하고, 새비밀번호 칸은 지운다. */
