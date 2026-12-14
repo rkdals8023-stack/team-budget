@@ -4,14 +4,16 @@
 
   var API = (window.WEB_APP_URL || '').trim();
   var FIELDS = ['일자', '부서', '항목', '금액', '내용', '작성자'];
-  var state = { meta: null, rows: [], summary: [], editingId: null, busy: false };
+  var state = { meta: null, rows: [], summary: [], editingId: null, busy: false, bound: false,
+    token: sessionStorage.getItem('budget.token') || '', userName: sessionStorage.getItem('budget.user') || '' };
 
   var $ = function (id) { return document.getElementById(id); };
 
   // ───────────── API ─────────────
   // POST + text/plain → CORS 사전요청 없이 Apps Script 로 보냄. 응답은 JSON.
+  // 로그인 토큰을 매 요청에 실어 보내고, 서버가 AUTH 오류를 주면 로그인 화면으로 돌아간다.
   function api(action, params) {
-    var body = Object.assign({ action: action }, params || {});
+    var body = Object.assign({ action: action, token: state.token }, params || {});
     return fetch(API, {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
@@ -25,9 +27,55 @@
     }, function () {
       throw new Error('웹앱에 연결하지 못했습니다. config.js 의 주소와 인터넷 연결을 확인하세요.');
     }).then(function (j) {
+      if (j && !j.ok && j.code === 'AUTH' && action !== 'login') {
+        showLogin(j.error);
+        throw new Error(j.error);
+      }
       if (!j || !j.ok) throw new Error((j && j.error) || '알 수 없는 오류');
       return j;
     });
+  }
+
+  // ───────────── 로그인 ─────────────
+  function setSession(token, name) {
+    state.token = token || '';
+    state.userName = name || '';
+    if (token) { sessionStorage.setItem('budget.token', token); sessionStorage.setItem('budget.user', name); }
+    else { sessionStorage.removeItem('budget.token'); sessionStorage.removeItem('budget.user'); }
+  }
+
+  function showLogin(message) {
+    setSession('', '');
+    setBusy(false);
+    $('app').hidden = true;
+    $('footer').hidden = true;
+    $('userBox').hidden = true;
+    $('loginView').hidden = false;
+    $('lPw').value = '';
+    if (message && message !== '로그인이 필요합니다.') showMsg($('loginMsg'), 'error', message); else hideMsg($('loginMsg'));
+    $('lId').focus();
+  }
+
+  function onLogin(ev) {
+    ev.preventDefault();
+    var id = $('lId').value.trim(), pw = $('lPw').value;
+    if (!id || !pw) { showMsg($('loginMsg'), 'error', '아이디와 비밀번호를 입력하세요.'); return; }
+    $('btnLogin').disabled = true;
+    hideMsg($('loginMsg'));
+    api('login', { id: id, password: pw }).then(function (j) {
+      setSession(j.data.token, j.data.name);
+      $('lPw').value = '';
+      startApp();
+    }).catch(function (e) {
+      showMsg($('loginMsg'), 'error', e.message);
+      $('lPw').value = '';
+    }).then(function () { $('btnLogin').disabled = false; });
+  }
+
+  function onLogout() {
+    var t = state.token;
+    showLogin();
+    if (t) fetch(API, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action: 'logout', token: t }) }).catch(function () {});
   }
 
   // ───────────── 도우미 ─────────────
@@ -156,7 +204,7 @@
   function parseJson(s) { try { return s ? JSON.parse(s) : null; } catch (e) { return null; } }
   function renderHistory(rows) {
     var tb = $('historyTable').tBodies[0];
-    if (!rows.length) { tb.innerHTML = '<tr><td colspan="4" class="empty">변경이력이 없습니다.</td></tr>'; return; }
+    if (!rows.length) { tb.innerHTML = '<tr><td colspan="5" class="empty">변경이력이 없습니다.</td></tr>'; return; }
     tb.innerHTML = rows.map(function (h) {
       var before = parseJson(h.이전값), after = parseJson(h.새값);
       var detail;
@@ -173,7 +221,8 @@
         detail = '<span class="muted">' + esc(h.새값) + '</span>';
       }
       return '<tr><td class="muted" style="white-space:nowrap">' + esc(h.일시) + '</td><td>' + esc(h.작업) + '</td>' +
-        '<td>' + esc(h.대상ID) + '</td><td class="diff">' + detail + '</td></tr>';
+        '<td>' + esc(h.대상ID) + '</td><td style="white-space:nowrap">' + (h.작업자 ? esc(h.작업자) : '<span class="muted">-</span>') + '</td>' +
+        '<td class="diff">' + detail + '</td></tr>';
     }).join('');
   }
 
@@ -196,8 +245,8 @@
     return {
       일자: $('iDate').value, 부서: $('iDept').value, 항목: $('iItem').value,
       금액: $('iAmount').value === '' ? '' : Number($('iAmount').value),
-      내용: $('iDesc').value.trim(), 작성자: $('iAuthor').value.trim()
-    };
+      내용: $('iDesc').value.trim()
+    };  // 작성자는 서버가 로그인 계정으로 채운다
   }
   // 화면 쪽 사전 검증 (편의용 — 최종 검증은 서버가 한다)
   function checkForm(v) {
@@ -206,7 +255,6 @@
     var known = state.meta.budgets.some(function (b) { return b.부서 === v.부서 && b.항목 === v.항목; });
     if (!known) return '등록되지 않은 부서·항목입니다.';
     if (v.금액 === '' || !Number.isInteger(v.금액) || v.금액 <= 0) return '금액은 0보다 큰 정수(원)여야 합니다.';
-    if (!v.작성자) return '작성자를 입력하세요.';
     return '';
   }
 
@@ -218,7 +266,7 @@
     $('iDate').value = today();
     $('iAmount').value = '';
     $('iDesc').value = '';
-    $('iAuthor').value = localStorage.getItem('budget.author') || '';
+    $('iAuthor').value = state.userName;
     updateBudgetHint();
     renderList();
   }
@@ -253,7 +301,6 @@
     var call = editing ? api('update', Object.assign({ id: editing }, v)) : api('create', v);
     setBusy(true);
     call.then(function (j) {
-      localStorage.setItem('budget.author', v.작성자);
       var text = (editing ? '수정했습니다: ' : '등록했습니다: ') + j.data.ID;
       if (j.warnings && j.warnings.length) showMsg($('formMsg'), 'warn', text + '\n⚠ 예산 초과 경고\n' + j.warnings.join('\n'));
       else showMsg($('formMsg'), 'info', text);
@@ -292,9 +339,14 @@
 
   function init() {
     if (!API) { $('setupNotice').hidden = false; return; }
-    $('app').hidden = false;
-    setThisYear();
+    $('loginForm').onsubmit = onLogin;
+    $('btnLogout').onclick = onLogout;
+    if (state.token) startApp(); else showLogin();
+  }
 
+  function bindAppEvents() {
+    if (state.bound) return;
+    state.bound = true;
     $('btnSearch').onclick = function () { hideMsg($('globalMsg')); loadAll(); };
     $('btnThisYear').onclick = function () { setThisYear(); loadAll(); };
     $('btnAllTime').onclick = function () { $('fFrom').value = ''; $('fTo').value = ''; loadAll(); };
@@ -317,6 +369,17 @@
       else if (b.dataset.act === 'del') onDelete(id);
       else if (b.dataset.act === 'hist') { $('hId').value = id; loadHistory(); $('historyTable').scrollIntoView({ behavior: 'smooth' }); }
     };
+  }
+
+  function startApp() {
+    $('loginView').hidden = true;
+    $('app').hidden = false;
+    $('footer').hidden = false;
+    $('userBox').hidden = false;
+    $('userName').textContent = state.userName;
+    hideMsg($('globalMsg'));
+    setThisYear();
+    bindAppEvents();
 
     setBusy(true);
     api('meta').then(function (j) {

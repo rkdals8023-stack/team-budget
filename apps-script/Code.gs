@@ -3,9 +3,10 @@
  *
  * 배포: 실행 = 나, 액세스 = 모든 사용자
  * 요청: POST, Content-Type: text/plain, 본문 = JSON 문자열 {"action": "...", ...}
- * 응답: {"ok": true, "data": ..., "warnings": [...]} 또는 {"ok": false, "error": "..."}
+ * 응답: {"ok": true, "data": ..., "warnings": [...]} 또는 {"ok": false, "error": "...", "code": "AUTH"?}
  *
- * ⚠ 웹앱 주소를 아는 사람은 누구나 읽고 쓸 수 있다. 가상 데이터만 쓴다.
+ * 로그인: '사용자' 시트의 아이디/비밀번호(해시)로 확인 → 토큰 발급 → login/logout 외 모든 요청에 token 필요.
+ * 처음 한 번: setupLogin 실행 → 사용자 시트에 아이디·이름·새비밀번호 입력 → applyPasswords 실행.
  */
 
 // ───────────────────────── 상수 ─────────────────────────
@@ -15,7 +16,13 @@ var SHEET_EXP = '지출';
 var SHEET_HIST = '변경이력';
 var H_BUDGET = ['부서', '항목', '연간예산'];
 var H_EXP = ['ID', '일자', '부서', '항목', '금액', '내용', '작성자', '상태', '수정일시'];
-var H_HIST = ['일시', '작업', '대상ID', '이전값', '새값'];
+var H_HIST = ['일시', '작업', '대상ID', '이전값', '새값', '작업자'];
+var SHEET_USERS = '사용자';
+var H_USERS = ['아이디', '이름', '새비밀번호', '사용', '비밀번호해시', '솔트'];
+var SESSION_SEC = 6 * 60 * 60;   // 로그인 유지 6시간 (마지막 사용 기준)
+var MAX_FAILS = 5;               // 비밀번호 5번 틀리면
+var LOCK_SEC = 10 * 60;          // 10분 동안 로그인 막기
+var HASH_ROUNDS = 500;
 var STATUS_OK = '정상';
 var STATUS_DEL = '삭제';
 var MAX_AMOUNT = 1000000000000; // 1조원 — 오입력 방지용 상한
@@ -124,6 +131,112 @@ function sampleExpenses_() {
   ];
 }
 
+// ───────────────────────── 로그인 준비 (편집기에서 실행) ─────────────────────────
+
+/** '사용자' 시트를 만든다 (이미 있으면 그대로 둔다). 변경이력에 '작업자' 열도 붙인다. */
+function setupLogin() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss.getSheetByName(SHEET_USERS)) {
+    var sh = ss.insertSheet(SHEET_USERS);
+    sh.getRange(1, 1, 1, H_USERS.length).setValues([H_USERS]).setFontWeight('bold');
+    sh.setFrozenRows(1);
+    sh.getRange('A:F').setNumberFormat('@');
+    sh.getRange('E:F').setFontColor('#999999');
+    sh.getRange('C1').setNote('여기에 비밀번호를 적고 applyPasswords 를 실행하면, 알아볼 수 없게 바꿔 저장하고 이 칸은 지워집니다. (8자 이상)');
+    sh.getRange('D1').setNote('Y = 로그인 가능, N = 막기');
+  }
+  var hist = ss.getSheetByName(SHEET_HIST);
+  if (hist && hist.getRange(1, 6).getValue() !== '작업자') hist.getRange(1, 6).setValue('작업자').setFontWeight('bold');
+  Logger.log('사용자 시트 준비 완료. 아이디·이름·새비밀번호·사용(Y) 을 채우고 applyPasswords 를 실행하세요.');
+}
+
+/** '새비밀번호' 칸에 적힌 비밀번호를 해시로 바꿔 저장하고, 새비밀번호 칸은 지운다. */
+function applyPasswords() {
+  var sh = sheet_(SHEET_USERS);
+  if (sh.getLastRow() < 2) { Logger.log('사용자가 없습니다.'); return; }
+  var range = sh.getRange(2, 1, sh.getLastRow() - 1, H_USERS.length);
+  var values = range.getValues();
+  var seen = {}, done = 0, errors = [];
+  values.forEach(function (v, i) {
+    var id = str_(v[0]);
+    if (!id) return;
+    if (seen[id]) errors.push((i + 2) + '행: 아이디 중복 ' + id);
+    seen[id] = true;
+    var pw = String(v[2]);
+    if (!pw) return;
+    if (pw.length < 8) { errors.push((i + 2) + '행: 비밀번호는 8자 이상이어야 합니다 (' + id + ')'); return; }
+    var salt = Utilities.getUuid();
+    v[4] = hashPassword_(pw, salt);
+    v[5] = salt;
+    v[2] = '';
+    if (!str_(v[3])) v[3] = 'Y';
+    done++;
+  });
+  range.setValues(values);
+  Logger.log('비밀번호 ' + done + '건 적용.' + (errors.length ? ' 확인 필요: ' + errors.join(' / ') : ''));
+}
+
+function hashPassword_(pw, salt) {
+  var bytes = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, salt + ':' + pw, Utilities.Charset.UTF_8);
+  for (var i = 1; i < HASH_ROUNDS; i++) {
+    bytes = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, bytes.concat(Utilities.newBlob(salt).getBytes()));
+  }
+  return bytes.map(function (b) { return ('0' + (b & 0xff).toString(16)).slice(-2); }).join('');
+}
+
+// ───────────────────────── 로그인·세션 ─────────────────────────
+
+function readUsers_() {
+  var sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_USERS);
+  if (!sh || sh.getLastRow() < 2) return [];
+  return sh.getRange(2, 1, sh.getLastRow() - 1, H_USERS.length).getValues().map(function (v) {
+    return { 아이디: str_(v[0]), 이름: str_(v[1]) || str_(v[0]), 사용: str_(v[3]).toUpperCase() !== 'N', 해시: str_(v[4]), 솔트: str_(v[5]) };
+  }).filter(function (u) { return u.아이디; });
+}
+
+function apiLogin_(p) {
+  var id = str_(p.id), pw = p.password == null ? '' : String(p.password);
+  if (!id || !pw) throw userError_('아이디와 비밀번호를 입력하세요.');
+  var cache = CacheService.getScriptCache();
+  var failKey = 'fail:' + id;
+  var fails = parseInt(cache.get(failKey), 10) || 0;
+  if (fails >= MAX_FAILS) throw userError_('비밀번호를 ' + MAX_FAILS + '번 틀려 10분 동안 로그인할 수 없습니다.');
+
+  var u = readUsers_().filter(function (x) { return x.아이디 === id; })[0];
+  var ok = u && u.사용 && u.해시 && u.솔트 && hashPassword_(pw, u.솔트) === u.해시;
+  if (!ok) {
+    cache.put(failKey, String(fails + 1), LOCK_SEC);
+    throw userError_('아이디 또는 비밀번호가 맞지 않습니다.');
+  }
+  cache.remove(failKey);
+  var token = Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, '');
+  cache.put('tok:' + token, u.아이디, SESSION_SEC);
+  return { token: token, id: u.아이디, name: u.이름 };
+}
+
+function apiLogout_(p) {
+  if (p.token) CacheService.getScriptCache().remove('tok:' + str_(p.token));
+  return true;
+}
+
+/** 모든 조회·쓰기 요청은 여기를 통과해야 한다. 로그인 안 됐으면 AUTH 오류. */
+function requireUser_(token) {
+  token = str_(token);
+  var cache = CacheService.getScriptCache();
+  var id = token ? cache.get('tok:' + token) : null;
+  if (!id) throw authError_('로그인이 필요합니다.');
+  var u = readUsers_().filter(function (x) { return x.아이디 === id; })[0];
+  if (!u || !u.사용) { cache.remove('tok:' + token); throw authError_('사용이 중지된 계정입니다.'); }
+  cache.put('tok:' + token, id, SESSION_SEC); // 사용할 때마다 6시간 연장
+  return u;
+}
+
+function authError_(msg) {
+  var e = userError_(msg);
+  e.code = 'AUTH';
+  return e;
+}
+
 // ───────────────────────── 웹앱 입구 ─────────────────────────
 
 /** 상태 확인용 (브라우저로 주소를 열면 보이는 응답) */
@@ -145,19 +258,25 @@ function doPost(e) {
     return json_({ ok: true, data: res.data, warnings: res.warnings || [] });
   } catch (err) {
     var msg = err && err.isUser ? err.message : '서버 오류: ' + (err && err.message ? err.message : err);
-    return json_({ ok: false, error: msg });
+    return json_({ ok: false, error: msg, code: (err && err.code) || undefined });
   }
 }
 
 function route_(req) {
+  // 로그인 없이 되는 것은 login / logout 뿐
+  if (req.action === 'login') return { data: apiLogin_(req) };
+  if (req.action === 'logout') return { data: apiLogout_(req) };
+
+  var user = requireUser_(req.token);
   switch (req.action) {
+    case 'me': return { data: { id: user.아이디, name: user.이름 } };
     case 'meta': return { data: apiMeta_() };
     case 'list': return { data: apiList_(req) };
     case 'summary': return { data: apiSummary_(req) };
     case 'history': return { data: apiHistory_(req) };
-    case 'create': return withLock_(function () { return apiCreate_(req); });
-    case 'update': return withLock_(function () { return apiUpdate_(req); });
-    case 'delete': return withLock_(function () { return apiDelete_(req); });
+    case 'create': return withLock_(function () { return apiCreate_(req, user); });
+    case 'update': return withLock_(function () { return apiUpdate_(req, user); });
+    case 'delete': return withLock_(function () { return apiDelete_(req, user); });
     default: throw userError_('알 수 없는 작업입니다: ' + req.action);
   }
 }
@@ -217,16 +336,16 @@ function apiHistory_(p) {
   for (var i = values.length - 1; i >= 0 && out.length < limit; i--) {
     var v = values[i];
     if (id && String(v[2]) !== id) continue;
-    out.push({ 일시: dateTimeStr_(v[0]), 작업: String(v[1]), 대상ID: String(v[2]), 이전값: String(v[3]), 새값: String(v[4]) });
+    out.push({ 일시: dateTimeStr_(v[0]), 작업: String(v[1]), 대상ID: String(v[2]), 이전값: String(v[3]), 새값: String(v[4]), 작업자: String(v[5] || '') });
   }
   return out;
 }
 
 // ───────────────────────── 쓰기 ─────────────────────────
 
-function apiCreate_(p) {
+function apiCreate_(p, user) {
   var budgets = readBudgets_();
-  var input = validateExpense_(p, budgets);
+  var input = validateExpense_(Object.assign({}, p, { 작성자: user.이름 }), budgets); // 작성자는 로그인한 사람
   var sh = sheet_(SHEET_EXP);
   var rows = readExpenses_();
   var maxNo = 0;
@@ -239,20 +358,20 @@ function apiCreate_(p) {
     내용: input.내용, 작성자: input.작성자, 상태: STATUS_OK, 수정일시: nowStr_()
   };
   writeExpense_(sh, sh.getLastRow() + 1, rec);
-  appendHistory_('등록', rec.ID, null, rec);
+  appendHistory_('등록', rec.ID, null, rec, user);
   rows.push(rec);
   return { data: rec, warnings: overWarnings_(rec, rows, budgets) };
 }
 
-function apiUpdate_(p) {
+function apiUpdate_(p, user) {
   var budgets = readBudgets_();
   var rows = readExpenses_();
   var cur = findById_(rows, p.id);
   if (cur.상태 !== STATUS_OK) throw userError_('삭제된 지출은 수정할 수 없습니다: ' + cur.ID);
 
-  // 보내지 않은 값은 기존 값 유지
-  var merged = {};
-  ['일자', '부서', '항목', '금액', '내용', '작성자'].forEach(function (k) {
+  // 보내지 않은 값은 기존 값 유지. 작성자는 처음 등록한 사람 그대로 (수정한 사람은 변경이력 '작업자' 에 남음)
+  var merged = { 작성자: cur.작성자 };
+  ['일자', '부서', '항목', '금액', '내용'].forEach(function (k) {
     merged[k] = p[k] !== undefined ? p[k] : cur[k];
   });
   var input = validateExpense_(merged, budgets);
@@ -265,12 +384,12 @@ function apiUpdate_(p) {
     내용: input.내용, 작성자: input.작성자, 상태: STATUS_OK, 수정일시: nowStr_()
   };
   writeExpense_(sheet_(SHEET_EXP), cur._row, rec);
-  appendHistory_('수정', rec.ID, before, rec);
+  appendHistory_('수정', rec.ID, before, rec, user);
   rows = rows.map(function (r) { return r.ID === rec.ID ? rec : r; });
   return { data: rec, warnings: overWarnings_(rec, rows, budgets) };
 }
 
-function apiDelete_(p) {
+function apiDelete_(p, user) {
   var rows = readExpenses_();
   var cur = findById_(rows, p.id);
   if (cur.상태 === STATUS_DEL) throw userError_('이미 삭제된 지출입니다: ' + cur.ID);
@@ -279,7 +398,7 @@ function apiDelete_(p) {
   rec.상태 = STATUS_DEL;
   rec.수정일시 = nowStr_();
   writeExpense_(sheet_(SHEET_EXP), cur._row, rec);
-  appendHistory_('삭제', rec.ID, before, rec);
+  appendHistory_('삭제', rec.ID, before, rec, user);
   return { data: rec, warnings: [] };
 }
 
@@ -377,11 +496,12 @@ function writeExpense_(sh, row, rec) {
     safeText_(rec.내용), safeText_(rec.작성자), rec.상태, rec.수정일시]]);
 }
 
-function appendHistory_(op, id, before, after) {
+function appendHistory_(op, id, before, after, user) {
   var sh = sheet_(SHEET_HIST);
   var range = sh.getRange(sh.getLastRow() + 1, 1, 1, H_HIST.length);
   range.setNumberFormat('@');
-  range.setValues([[nowStr_(), op, id, before ? JSON.stringify(stripRow_(before)) : '', JSON.stringify(stripRow_(after))]]);
+  var who = user ? safeText_(user.이름 + ' (' + user.아이디 + ')') : '';
+  range.setValues([[nowStr_(), op, id, before ? JSON.stringify(stripRow_(before)) : '', JSON.stringify(stripRow_(after)), who]]);
 }
 
 function findById_(rows, id) {

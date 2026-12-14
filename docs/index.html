@@ -63,16 +63,33 @@
   .form-grid .wide { grid-column: span 2; }
   .diff { font-size: 12px; line-height: 1.6; }
   .diff b { font-weight: 600; }
-  .setup { max-width: 640px; margin: 40px auto; line-height: 1.7; }
+  .setup { max-width: 420px; margin: 40px auto; line-height: 1.7; padding: 0 16px; }
+  .userbox { margin-left: auto; display: flex; align-items: center; gap: 8px; }
   footer { max-width: 1200px; margin: 0 auto; padding: 0 24px 32px; color: var(--muted); font-size: 12px; line-height: 1.7; }
 </style>
 </head>
 <body>
 <header>
   <h1>팀 예산관리</h1>
-  <span class="badge">가상 데이터 전용 · 로그인 없음</span>
+  <span class="badge">가상 데이터 권장 · 간이 로그인</span>
   <span class="muted" id="lastLoaded"></span>
+  <span class="userbox" id="userBox" hidden><b id="userName"></b> 님 <button type="button" id="btnLogout">로그아웃</button></span>
 </header>
+
+<div id="loginView" class="setup" hidden>
+  <section>
+    <h2>로그인</h2>
+    <div id="loginMsg" class="msg"></div>
+    <form id="loginForm" autocomplete="on">
+      <div style="display:grid;gap:10px">
+        <label>아이디 <input type="text" id="lId" autocomplete="username" required></label>
+        <label>비밀번호 <input type="password" id="lPw" autocomplete="current-password" required></label>
+        <button type="submit" class="primary" id="btnLogin">로그인</button>
+      </div>
+    </form>
+    <p class="muted" style="margin:12px 0 0">계정은 관리자가 구글 시트 '사용자' 탭에서 만듭니다. 5번 틀리면 10분간 잠깁니다.</p>
+  </section>
+</div>
 
 <div id="setupNotice" class="setup" hidden>
   <section>
@@ -116,7 +133,7 @@
         <label>항목 <select id="iItem" required></select></label>
         <label>금액(원) <input type="number" id="iAmount" min="1" step="1" inputmode="numeric" required></label>
         <label class="wide">내용 <input type="text" id="iDesc" maxlength="200"></label>
-        <label>작성자 <input type="text" id="iAuthor" maxlength="50" required></label>
+        <label>작성자 <input type="text" id="iAuthor" readonly tabindex="-1" style="background:#f3f4f6" title="로그인한 사람으로 자동 기록됩니다"></label>
       </div>
       <div class="row" style="margin-top:12px">
         <button type="submit" class="primary" id="btnSave">등록</button>
@@ -142,15 +159,15 @@
       <button id="btnHistoryAll" type="button">전체</button>
     </div>
     <div class="scroll"><table id="historyTable">
-      <thead><tr><th>일시</th><th>작업</th><th>대상 ID</th><th>변경 내용</th></tr></thead>
+      <thead><tr><th>일시</th><th>작업</th><th>대상 ID</th><th>작업자</th><th>변경 내용</th></tr></thead>
       <tbody></tbody>
     </table></div>
   </section>
 </main>
 
-<footer>
-  보안 안내: 이 페이지는 로그인이 없습니다. 웹앱 주소를 아는 사람은 누구나 데이터를 읽고 쓸 수 있으므로 <b>가상 데이터만</b> 입력하세요.
-  작성자는 직접 입력한 값이라 본인 확인이 되지 않습니다.
+<footer id="footer" hidden>
+  보안 안내: 로그인한 사람만 데이터를 읽고 쓸 수 있으며, 작성자·작업자는 로그인 계정으로 자동 기록됩니다.
+  다만 간이 로그인이므로 중요한 실제 데이터는 넣지 마세요.
 </footer>
 
 <script src="config.js"></script>
